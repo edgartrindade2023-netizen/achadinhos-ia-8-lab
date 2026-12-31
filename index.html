@@ -214,25 +214,34 @@ $('narrationSpeed').onchange=()=>{resetVoice();try{localStorage.setItem('achadin
 $('voiceFile').onchange=e=>{const f=e.target.files[0];if(f&&f.size<=40*1024*1024){voiceKey="";voiceBlob=f;showVoice()}else if(f) $('voiceInfo').textContent='Arquivo acima de 40 MB.'};
 $('removeVoice').onclick=()=>{resetVoice()};
 function cancelNarration(){if(voiceJob){voiceJob.cancel();return}if(voiceWorker){voiceWorker.terminate();voiceWorker=null}}
+const hostedLab=location.hostname==='edgartrindade2023-netizen.github.io';
+const LAB_CLOUD_STATUS='https://achadinhos-ia-api.edgartrindade2023.workers.dev/api/v1/status';
 function studioEndpoint(path){return new URL('./api/v1/'+path,location.href)}
 async function checkStudioCloud(){
  const check=$('checkCloud');check.disabled=true;
+ let cloudOnline=false;
+ studioCloud=null;
  try{
-  const r=await fetch(studioEndpoint('status'),{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  const r=await fetch(hostedLab?LAB_CLOUD_STATUS:studioEndpoint('status'),{cache:'no-store',signal:AbortSignal.timeout(8000)});
   if(!r.ok)throw new Error('Servidor indisponível');const d=await r.json();
-  if(d.version!=='8.0-lab'||d.scope!=='local-only'||d.voice?.provider!=='ElevenLabs')throw new Error('Servidor incompatível');
-  studioCloud=d.voice;
+  if(hostedLab){
+   if(d.app!=='Achadinhos IA'||d.scope!=='cloud-lab'||d.server!=='online')throw new Error('Servidor incompatível');
+   cloudOnline=true;
+  }else{
+   if(d.version!=='8.0-lab'||d.scope!=='local-only'||d.voice?.provider!=='ElevenLabs')throw new Error('Servidor incompatível');
+   studioCloud=d.voice;
+  }
  }catch{studioCloud=null}
  const ready=studioCloud?.ready===true&&Number.isFinite(studioCloud.rateUsdPerThousand)&&Number.isFinite(studioCloud.remainingChars);
  for(const id of ['narrationMode','avatarVoice']){
   const select=$(id),option=[...select.options].find(x=>x.value==='studio_cloud');option.disabled=!ready;option.textContent=ready?'Voz profissional IA · serviço externo':'Voz profissional · indisponível';
  }
- status('cloudStatus',ready?'Servidor local autorizado. Tarifa de referência: US$ '+studioCloud.rateUsdPerThousand.toFixed(2)+'/1.000 caracteres. Limite restante: '+studioCloud.remainingChars+' caracteres.':'Voz profissional desativada. No GitHub Pages funciona apenas o modo Básico.');
+ status('cloudStatus',hostedLab?(cloudOnline?'Servidor Cloudflare online. Voz profissional, avatar realista e vídeo IA ainda não ativados.':'Não foi possível verificar a Cloudflare. O modo Básico continua disponível.'):ready?'Servidor local autorizado. Tarifa de referência: US$ '+studioCloud.rateUsdPerThousand.toFixed(2)+'/1.000 caracteres. Limite restante: '+studioCloud.remainingChars+' caracteres.':'Voz profissional desativada.');
  check.disabled=false;
 }
 $('checkCloud').onclick=checkStudioCloud;
 async function requestCloudVoice(text,onProgress,timedCaptions,speed){
- if(!studioCloud?.ready)throw new Error('Conecte o servidor profissional antes de gerar a voz.');
+ if(hostedLab||!studioCloud?.ready)throw new Error('Conecte o servidor profissional antes de gerar a voz.');
  const count=Array.from(text.trim()).length;
  if(count>studioCloud.remainingChars||count>studioCloud.maxChars)throw new Error('Roteiro acima do limite autorizado.');
  const estimate=(count*studioCloud.rateUsdPerThousand/1000).toFixed(3);
