@@ -1,4 +1,4 @@
-const CACHE = 'achadinhos-lab80-preview-v28.1-20270101';
+const CACHE = 'achadinhos-lab80-preview-v28.2-20270101';
 const ASSETS = ['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png','./voice-worker.js?v=8.0'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS.map(path=>new Request(path,{cache:'reload'})))));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('achadinhos-lab80-preview-')&&k!==CACHE).map(k=>caches.delete(k)))),self.clients.claim()]))});
