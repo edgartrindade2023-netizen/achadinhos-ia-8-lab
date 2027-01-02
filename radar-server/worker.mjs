@@ -59,6 +59,66 @@ async function probeFeed(env, reply) {
   return reply({source:'Shopee',catalogs:feeds.length,...catalogSchema(rows)});
 }
 
+
+// Gallery lookup uses only the documented read-only product feed operations.
+// Never substitute a similar product; require matching item AND shop IDs.
+const GALLERY_PAGE_SIZE=100;
+const GALLERY_FEED='query GalleryFeed($id: String!, $offset: Int) { getItemFeedData(datafeedId: $id, offset: $offset, limit: 100) { rows { columns } pageInfo { hasMore } } }';
+function decimalId(v){
+ if(typeof v==='number'&&!Number.isSafeInteger(v))return null;
+ if(typeof v!=='number'&&typeof v!=='string')return null;
+ return /^[1-9][0-9]{0,19}$/.test(String(v))?String(v):null;
+}
+function productIds(link){
+ try{
+  const u=new URL(link);
+  if(u.protocol!=='https:'||u.username||u.password||u.port||!['shopee.com.br','www.shopee.com.br','shopee.com','www.shopee.com'].includes(u.hostname))return null;
+  const match=u.pathname.match(/\/product\/([1-9]\d{0,19})\/([1-9]\d{0,19})\/?$/)||u.pathname.match(/-i\.([1-9]\d{0,19})\.([1-9]\d{0,19})\/?$/);
+  return match?{shopId:match[1],itemId:match[2]}:null;
+ }catch{return null}
+}
+function feedPhotos(row){
+ const photos=new Set();
+ for(const [key,value] of Object.entries(row)){
+  if(!/^image_link(?:_\d+)?$/i.test(key))continue;
+  let vals=Array.isArray(value)?value:typeof value==='string'?[value]:[];
+  if(typeof value==='string'&&value.trim().startsWith('[')){try{const a=JSON.parse(value);if(Array.isArray(a))vals=a}catch{}}
+  for(const v of vals.slice(0,20)){
+   if(typeof v!=='string')continue;
+   const url=allowedURL(v,true);if(url)photos.add(url);
+  }
+ }
+ return [...photos].slice(0,8);
+}
+async function galleryCatalogs(env,reply){
+ const r=await feedQuery(env,LIST_FEEDS);
+ if(r.error)return reply({error:r.error},502);
+ const feeds=r.data?.listItemFeeds?.feeds;
+ if(!Array.isArray(feeds))return reply({error:'Lista de catálogos não reconhecida.'},502);
+ const catalogs=feeds.filter(f=>typeof f?.datafeedId==='string'&&f.datafeedId.length>0&&f.datafeedId.length<=200&&Number.isSafeInteger(Number(f.totalCount))&&Number(f.totalCount)>0).slice(0,12).map(f=>({id:f.datafeedId,total:Math.min(Number(f.totalCount),1000000)}));
+ return reply({source:'Shopee',catalogs,limited:feeds.length>catalogs.length||feeds.some(f=>Number(f.totalCount)>1000000),pageSize:GALLERY_PAGE_SIZE});
+}
+async function galleryPage(env,reply,input){
+ const shop=decimalId(input.shopId),item=decimalId(input.itemId);
+ if(!shop||!item||typeof input.catalogId!=='string'||!input.catalogId.length||input.catalogId.length>200||!Number.isInteger(input.offset)||input.offset<0||input.offset>=1000000||input.offset%GALLERY_PAGE_SIZE!==0)return reply({error:'Consulta de galeria inválida.'},400);
+ const r=await feedQuery(env,GALLERY_FEED,{id:input.catalogId,offset:input.offset});
+ if(r.error)return reply({error:r.error},502);
+ const result=r.data?.getItemFeedData;
+ if(!Array.isArray(result?.rows))return reply({error:'Dados do catálogo não reconhecidos.'},502);
+ const images=new Set();let examined=0,matched=0,unverified=0;
+ for(const entry of result.rows.slice(0,GALLERY_PAGE_SIZE)){
+  let row;try{row=JSON.parse(entry.columns)}catch{continue}
+  if(!row||typeof row!=='object'||Array.isArray(row))continue;
+  examined++;
+  if(decimalId(row.itemid)!==item)continue;
+  const ids=productIds(row.product_link);
+  if(!ids||ids.itemId!==item||ids.shopId!==shop){unverified++;continue}
+  matched++;
+  for(const u of feedPhotos(row))images.add(u);
+ }
+ return reply({source:'Shopee',id:shop+':'+item,images:[...images].slice(0,8),examined,matched,unverified,hasMore:result.pageInfo?.hasMore===true&&input.offset+GALLERY_PAGE_SIZE<1000000});
+}
+
 const sorts = { relevance: 1, sales: 2, commission: 5 };
 const enc = new TextEncoder();
 // Report only bounded error codes; never disclose raw upstream messages,
@@ -120,7 +180,7 @@ export default {
     const reply=(body,status=200)=>response(body,status,allowedOrigin);
     if(req.headers.get('Origin')!==allowedOrigin) return reply({error:'Origem não autorizada.'},403);
     const path=new URL(req.url).pathname;
-    if(!['/api/v1/offers','/api/v1/feed-diagnostic'].includes(path)) return reply({error:'Rota inexistente.'},404);
+    if(!['/api/v1/offers','/api/v1/feed-diagnostic','/api/v1/gallery-catalogs','/api/v1/gallery-page'].includes(path)) return reply({error:'Rota inexistente.'},404);
     if(req.method==='OPTIONS') return new Response(null,{status:204,headers:reply({}).headers});
     if(req.method!=='POST') return reply({error:'Método inválido.'},405);
     if(!env.SHOPEE_APP_ID||!env.SHOPEE_SECRET||!env.RADAR_ACCESS_TOKEN||!env.RADAR_LIMIT) return reply({error:'Servidor aguardando configuração.'},503);
@@ -132,6 +192,8 @@ export default {
       let size=0;const chunks=[];for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2048){await reader.cancel();return reply({error:'Consulta muito grande.'},413)}chunks.push(value);}
       const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
       let input;try{input=JSON.parse(new TextDecoder().decode(bytes));}catch{return reply({error:'JSON inválido.'},400);}
+      if(path==='/api/v1/gallery-catalogs'){if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length!==0)return reply({error:'Consulta inválida.'},400);return await galleryCatalogs(env,reply);}
+      if(path==='/api/v1/gallery-page'){if(!input||typeof input!=='object'||Array.isArray(input))return reply({error:'Consulta inválida.'},400);return await galleryPage(env,reply,input);}
       if(path==='/api/v1/feed-diagnostic'){if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length!==0)return reply({error:'Diagnóstico inválido.'},400);return await probeFeed(env,reply);}
       if(!input||typeof input.keyword!=='string'||input.keyword.trim().length<2||input.keyword.length>100||!Object.hasOwn(sorts,input.sort)||!Number.isInteger(input.page)||input.page<1||input.page>10) return reply({error:'Consulta inválida.'},400);
       const payload=JSON.stringify({query:QUERY,variables:{keyword:input.keyword.trim(),sortType:sorts[input.sort],page:input.page,limit:20}});
