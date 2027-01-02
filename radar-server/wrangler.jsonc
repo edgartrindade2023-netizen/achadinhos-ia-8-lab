@@ -1,0 +1,7 @@
+{
+  "name": "achadinhos-radar",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-31",
+  "workers_dev": true,
+  "ratelimits": [{"name":"RADAR_LIMIT","namespace_id":"20270102","simple":{"limit":20,"period":60}}]
+}
