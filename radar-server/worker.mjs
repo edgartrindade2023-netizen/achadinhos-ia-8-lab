@@ -8,6 +8,21 @@ const QUERY = `query ProductOfferV2($keyword: String, $sortType: Int, $page: Int
 }`;
 const sorts = { relevance: 1, sales: 2, commission: 5 };
 const enc = new TextEncoder();
+// Report only bounded error codes; never disclose raw upstream messages,
+// credential values, request signatures, or vendor responses.
+function shopeeDiagnostic(data) {
+  const safeNames = new Set(['UNAUTHENTICATED','FORBIDDEN','GRAPHQL_VALIDATION_FAILED','BAD_USER_INPUT','INTERNAL_SERVER_ERROR','RATE_LIMITED','TOO_MANY_REQUESTS']);
+  const codes = new Set();
+  for (const err of Array.isArray(data?.errors) ? data.errors.slice(0, 5) : []) {
+    for (const candidate of [err?.extensions?.code, err?.code, err?.extensions?.errorCode]) {
+      if (typeof candidate !== 'number' && typeof candidate !== 'string') continue;
+      const code = String(candidate);
+      if (/^[0-9]{1,6}$/.test(code) || safeNames.has(code)) codes.add(code);
+    }
+  }
+  if (codes.size) return [...codes].slice(0, 3).join(', ');
+  return Array.isArray(data?.errors) && data.errors.length ? 'GRAPHQL-SEM-CODIGO' : 'RESPOSTA-INESPERADA';
+}
 async function sha256(s) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
@@ -71,9 +86,11 @@ export default {
       const signature=await sha256(appId+timestamp+payload+env.SHOPEE_SECRET);
       const result=await fetch(ENDPOINT,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
         headers:{'Content-Type':'application/json','Authorization':`SHA256 Credential=${appId}, Timestamp=${timestamp}, Signature=${signature}`},body:payload});
-      if(!result.ok) return reply({error:'Shopee indisponível ou recusou a consulta.'},502);
-      const data=await result.json(), resultSet=data?.data?.productOfferV2;
-      if(data?.errors?.length||!Array.isArray(resultSet?.nodes)) return reply({error:'Shopee recusou a consulta. Confira o acesso e a documentação da API.'},502);
+      if(!result.ok) return reply({error:'Shopee recusou a consulta (HTTP '+result.status+').'},502);
+      let data;
+      try { data=await result.json(); } catch { return reply({error:'Shopee retornou resposta inválida (JSON).'},502); }
+      const resultSet=data?.data?.productOfferV2;
+      if(data?.errors?.length||!Array.isArray(resultSet?.nodes)) return reply({error:'Shopee recusou a consulta. Código de diagnóstico: '+shopeeDiagnostic(data)+'.'},502);
       const products=resultSet.nodes.slice(0,20).map(normalize).filter(Boolean);
       return reply({products,hasNextPage:input.page<10&&resultSet.pageInfo?.hasNextPage===true,source:'Shopee',queriedAt:new Date().toISOString()});
     }catch { return reply({error:'Não foi possível consultar a Shopee agora.'},502); }
