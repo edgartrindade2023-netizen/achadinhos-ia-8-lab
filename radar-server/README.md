@@ -18,3 +18,4 @@ Backend separado da narração Kore. O app usa o LAB 286 como base e preserva as
 - Campanhas, convites e TikTok Shop continuam locais; sem scraping, sem importação de vídeos de terceiros.
 - Testes simulados: node --test radar-server/*.test.mjs. Consulta autenticada e validação Android pendentes.
 - frontend.js é a fonte de referência da integração incluída em index.html, não é necessário hospedá-la separadamente.
+Diagnóstico do Radar atualizado
